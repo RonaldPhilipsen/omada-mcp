@@ -4,7 +4,7 @@ go 1.27.3
 
 require (
 	github.com/RonaldPhilipsen/omada v0.4.1
-	github.com/modelcontextprotocol/go-sdk v1.9.0
+	github.com/modelcontextprotocol/go-sdk v1.9.1
 )
 
 require (
