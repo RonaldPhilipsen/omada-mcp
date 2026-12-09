@@ -230,3 +230,140 @@ func (b *Base) ClientIpSettingModify() mcpkit.Tool {
 		},
 	}
 }
+
+// mgmtVlanWarning is shared by every tool that moves a device's management
+// address: a wrong value cuts the device off from the controller.
+const mgmtVlanWarning = "WARNING: a wrong value can make the device unreachable for the controller; then it needs a local reset or console access. " +
+	"Before you move a device to a management VLAN: the LAN network for that VLAN must exist (its ID comes from omada_lan_networks_list), " +
+	"the switch port of the device's uplink must already carry that VLAN tagged (omada_switch_port_modify: networkTagsSetting 2 with the network in tagNetworkIds, or a profile from omada_lan_profiles_list that tags it), " +
+	"the device must get a valid address on that VLAN (DHCP on the network, or a correct static address), and the controller must be reachable from that VLAN (routing and ACLs). " +
+	"Change one device at a time, starting with the device farthest from the controller, and check that it is connected again (omada_device_list) before the next."
+
+// switchNetworkBodyDesc documents the switch.OswNetworkOpenApi fields that
+// matter for the management VLAN and the switch's own IP setting.
+const switchNetworkBodyDesc = "body mirrors the Omada request type switch.OswNetworkOpenApi (one VLAN interface of the switch). " +
+	"The body type always sends id, vlan, mode and mvlan, so this is not a safe partial update: get first with omada_switch_networks_list, copy the entry of that network, change only the fields you need and send the whole entry. " +
+	"id is the LAN network ID (the same as network_id) and vlan its VLAN ID. " +
+	"mvlan true makes this VLAN interface the management VLAN of the switch: the switch then talks to the controller from the address set in ip. " +
+	"ip is the switch's own address on this VLAN: ip.mode 1=DHCP (optional fallback true with fallbackIp, fallbackMask, fallbackGate; useFixedAddr true with netId and dhcpIp for a DHCP reservation) " +
+	"or ip.mode 0=static (ip, netmask, gateway, preDns, secDns). " +
+	"The top-level mode is NOT the address mode: it is the DHCP service the switch runs on this VLAN (0=none, 1=DHCP server, 2=DHCP relay); keep 0 unless the switch should serve DHCP. " +
+	"status is ignored by this endpoint. Error -33529 means the network cannot be turned off because it is the management VLAN."
+
+// SwitchNetworksList returns the omada_switch_networks_list tool: the VLAN
+// interfaces of one switch, with the management VLAN flag and IP setting
+// (GET .../switches/{switchMac}/networks).
+func (b *Base) SwitchNetworksList() mcpkit.Tool {
+	return mcpkit.Tool{
+		Name: "omada_switch_networks_list",
+		Description: "List the VLAN interfaces of one switch with paging (Omada operation ListSwitchNetworks). Per entry: id (LAN network ID), name, vlan, " +
+			"mvlan (true marks the management VLAN of the switch), ip (the switch's own address on that VLAN: ip.mode 0=static with ip/netmask/gateway, 1=DHCP), " +
+			"mode (DHCP service on the VLAN: 0=none, 1=server, 2=relay), dhcpServer, dhcpRelay, ipv6. Use it to read the current management VLAN, and as the starting body for omada_switch_network_modify.",
+		Group: "switch",
+		Register: func(t *mcp.Tool) {
+			t.InputSchema = objectSchema(map[string]any{
+				"omadac_id":  prop("string", "Omada controller ID; defaults to the configured OMADA_OMADAC_ID."),
+				"site_id":    prop("string", "The site ID the switch belongs to (required)."),
+				"switch_mac": prop("string", "The switch MAC address, e.g. A8-29-48-EE-EB-1D (required)."),
+				"page":       prop("integer", "Page number, starting at 1 (default 1)."),
+				"page_size":  prop("integer", "Entries per page, 1-1000 (default 100)."),
+			}, "site_id", "switch_mac")
+		},
+		Handler: func(ctx context.Context, args *mcpkit.Args) (*mcp.CallToolResult, error) {
+			in, err := mcpkit.OnArgs[struct {
+				OmacIDArg
+				SiteID    string `json:"site_id"`
+				SwitchMac string `json:"switch_mac"`
+				Page      int    `json:"page,omitempty"`
+				PageSize  int    `json:"page_size,omitempty"`
+			}](args)
+			if err != nil {
+				return nil, err
+			}
+			switch {
+			case in.SiteID == "":
+				return nil, fmt.Errorf("site_id is required")
+			case in.SwitchMac == "":
+				return nil, fmt.Errorf("switch_mac is required")
+			}
+			page, pageSize := in.Page, in.PageSize
+			if page == 0 {
+				page = 1
+			}
+			if pageSize == 0 {
+				pageSize = 100
+			}
+			return securityCall(b, in.OmacIDArg, func(omadacID string) (*http.Response, error) {
+				return b.Omc.CloudAPI().Switch().ListSwitchNetworks(ctx, omadacID, in.SiteID, in.SwitchMac, &switchpkg.ListSwitchNetworksParams{
+					Page:     int32(page),
+					PageSize: int32(pageSize),
+				})
+			})
+		},
+	}
+}
+
+// SwitchNetworkModify returns the omada_switch_network_modify tool: change
+// one VLAN interface of a switch, including the management VLAN flag and
+// the switch's IP setting (POST .../switches/{switchMac}/networks/{networkId}).
+func (b *Base) SwitchNetworkModify() mcpkit.Tool {
+	return mcpkit.Tool{
+		Name: "omada_switch_network_modify",
+		Description: "Modify one VLAN interface of a switch (Omada operation ModifySwitchNetwork). Use it to move the management VLAN of a switch and to set its IP setting (DHCP or static). " +
+			switchNetworkBodyDesc + " " + mgmtVlanWarning,
+		Group:    "switch",
+		Mutating: true,
+		Register: func(t *mcp.Tool) {
+			t.InputSchema = objectSchema(map[string]any{
+				"omadac_id":  prop("string", "Omada controller ID; defaults to the configured OMADA_OMADAC_ID."),
+				"site_id":    prop("string", "The site ID the switch belongs to (required)."),
+				"switch_mac": prop("string", "The switch MAC address, e.g. A8-29-48-EE-EB-1D (required)."),
+				"network_id": prop("string", "The LAN network ID of the VLAN interface, from omada_switch_networks_list or omada_lan_networks_list (required)."),
+				"body":       prop("object", "VLAN interface; mirrors the Omada request type switch.OswNetworkOpenApi. "+switchNetworkBodyDesc),
+			}, "site_id", "switch_mac", "network_id", "body")
+		},
+		Handler: func(ctx context.Context, args *mcpkit.Args) (*mcp.CallToolResult, error) {
+			in, err := mcpkit.OnArgs[struct {
+				OmacIDArg
+				SiteID    string                      `json:"site_id"`
+				SwitchMac string                      `json:"switch_mac"`
+				NetworkID string                      `json:"network_id"`
+				Body      switchpkg.OswNetworkOpenApi `json:"body"`
+			}](args)
+			if err != nil {
+				return nil, err
+			}
+			if err := validateSwitchNetworkModify(in.SiteID, in.SwitchMac, in.NetworkID, &in.Body); err != nil {
+				return nil, err
+			}
+			return securityCall(b, in.OmacIDArg, func(omadacID string) (*http.Response, error) {
+				return b.Omc.CloudAPI().Switch().ModifySwitchNetwork(ctx, omadacID, in.SiteID, in.SwitchMac, in.NetworkID, in.Body)
+			})
+		},
+	}
+}
+
+// validateSwitchNetworkModify rejects a body that would send zero values
+// for the always-sent fields, or a management VLAN without an address.
+func validateSwitchNetworkModify(siteID, switchMac, networkID string, body *switchpkg.OswNetworkOpenApi) error {
+	switch {
+	case siteID == "":
+		return fmt.Errorf("site_id is required")
+	case switchMac == "":
+		return fmt.Errorf("switch_mac is required")
+	case networkID == "":
+		return fmt.Errorf("network_id is required")
+	case body.Id == "":
+		return fmt.Errorf("body.id is required: the body type always sends it, so send the full entry from omada_switch_networks_list")
+	case body.Id != networkID:
+		return fmt.Errorf("body.id %q does not match network_id %q", body.Id, networkID)
+	case body.Vlan < 1 || body.Vlan > 4094:
+		return fmt.Errorf("body.vlan must be the VLAN ID of the network (1-4094): the body type always sends it, so send the full entry from omada_switch_networks_list")
+	case body.Mvlan && body.Ip == nil:
+		return fmt.Errorf("body.ip is required when body.mvlan is true: set ip.mode 1 (DHCP) or ip.mode 0 (static) with ip, netmask and gateway")
+	}
+	if body.Ip != nil && body.Ip.Mode == 0 && (isEmpty(body.Ip.Ip) || isEmpty(body.Ip.Netmask)) {
+		return fmt.Errorf("body.ip.ip and body.ip.netmask are required when body.ip.mode is 0 (static)")
+	}
+	return nil
+}
