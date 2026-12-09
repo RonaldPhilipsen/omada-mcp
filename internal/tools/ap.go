@@ -300,3 +300,164 @@ func (b *Base) ApPortVlansList() mcpkit.Tool {
 		},
 	}
 }
+
+// apVlanBodyDesc documents the ap.UpdateApVlanOpenApiVO fields that set the
+// management VLAN of an AP.
+const apVlanBodyDesc = "body mirrors the Omada request type ap.UpdateApVlanOpenApiVO with two sections. " +
+	"mvlanSetting is the management VLAN: mode 0=Default (the AP is managed untagged, on the native network of its uplink port), " +
+	"mode 1=Custom with lanNetworkId (a LAN network ID from omada_lan_networks_list; the AP then sends its management traffic tagged with that network's VLAN). " +
+	"bridgeVlan is needed only when the network is a multiple-VLAN network. The default LAN network cannot be the custom management VLAN (error -39346). " +
+	"voipVlanSetting is the VoIP VLAN (mode 0=follow the management VLAN, 1=custom with lanNetworkId, ipType 0=static or 1=DHCP). " +
+	"The spec does not say whether a missing section is reset, so get first with omada_ap_vlan_get and send both sections back with only the needed change. " +
+	"The AP gets its address on the management VLAN as set by omada_ap_ip_setting_modify; with a static IP setting, the address must be in the subnet of the new VLAN."
+
+// ApVlanGet returns the omada_ap_vlan_get tool: the management VLAN and
+// VoIP VLAN setting of an AP (GET /openapi/v2/.../aps/{apMac}/vlan).
+func (b *Base) ApVlanGet() mcpkit.Tool {
+	return mcpkit.Tool{
+		Name: "omada_ap_vlan_get",
+		Description: "Get the management VLAN and VoIP VLAN setting of an Omada AP (Omada operation GetApVlanConfigV2). " +
+			"mvlanSetting.mode 0=Default (untagged, native network of the uplink), 1=Custom; mvlanSetting.lanNetworkId is the network in effect. " +
+			"Use the result as the starting body for omada_ap_vlan_modify.",
+		Group:    "ap",
+		Register: func(t *mcp.Tool) { t.InputSchema = apIDSchema() },
+		Handler: func(ctx context.Context, args *mcpkit.Args) (*mcp.CallToolResult, error) {
+			in, err := mcpkit.OnArgs[apIDIn](args)
+			if err != nil {
+				return nil, err
+			}
+			if err := validateApID(in); err != nil {
+				return nil, err
+			}
+			return apIDBody(b, in, func(omadacID string) (*http.Response, error) {
+				return b.Omc.CloudAPI().Ap().GetApVlanConfigV2(ctx, omadacID, in.SiteID, in.ApMac)
+			})
+		},
+	}
+}
+
+// ApVlanModifyIn's body mirrors the Omada request type
+// ap.UpdateApVlanOpenApiVO (the generated ap.ModifyApVlanConfigJSONRequestBody).
+type ApVlanModifyIn struct {
+	apIDIn
+	Body ap.UpdateApVlanOpenApiVO `json:"body"`
+}
+
+// ApVlanModify returns the omada_ap_vlan_modify tool: set the management
+// VLAN (and VoIP VLAN) of an AP (PUT /openapi/v2/.../aps/{apMac}/vlan).
+func (b *Base) ApVlanModify() mcpkit.Tool {
+	return mcpkit.Tool{
+		Name:        "omada_ap_vlan_modify",
+		Description: "Set the management VLAN of an Omada AP (Omada operation ModifyApVlanConfig, PUT). " + apVlanBodyDesc + " " + mgmtVlanWarning,
+		Group:       "ap",
+		Mutating:    true,
+		Register: func(t *mcp.Tool) {
+			t.InputSchema = objectSchema(map[string]any{
+				"omadac_id": prop("string", "Omada controller ID; defaults to the configured OMADA_OMADAC_ID."),
+				"site_id":   prop("string", "The site ID the AP belongs to (required)."),
+				"ap_mac":    prop("string", "The AP MAC address, e.g. 20-36-26-D4-AE-A0 (required)."),
+				"body":      prop("object", "VLAN setting; mirrors the Omada request type ap.UpdateApVlanOpenApiVO. "+apVlanBodyDesc),
+			}, "site_id", "ap_mac", "body")
+		},
+		Handler: func(ctx context.Context, args *mcpkit.Args) (*mcp.CallToolResult, error) {
+			in, err := mcpkit.OnArgs[ApVlanModifyIn](args)
+			if err != nil {
+				return nil, err
+			}
+			if err := validateApID(&in.apIDIn); err != nil {
+				return nil, err
+			}
+			mv := in.Body.MvlanSetting
+			switch {
+			case mv == nil && in.Body.VoipVlanSetting == nil:
+				return nil, fmt.Errorf("body.mvlanSetting is required: start from omada_ap_vlan_get")
+			case mv != nil && mv.Mode != 0 && mv.Mode != 1:
+				return nil, fmt.Errorf("body.mvlanSetting.mode must be 0 (Default) or 1 (Custom)")
+			case mv != nil && mv.Mode == 1 && (mv.LanNetworkId == nil || *mv.LanNetworkId == ""):
+				return nil, fmt.Errorf("body.mvlanSetting.lanNetworkId is required when mode is 1 (Custom); IDs come from omada_lan_networks_list")
+			}
+			return apIDBody(b, &in.apIDIn, func(omadacID string) (*http.Response, error) {
+				return b.Omc.CloudAPI().Ap().ModifyApVlanConfig(ctx, omadacID, in.SiteID, in.ApMac, in.Body)
+			})
+		},
+	}
+}
+
+// apIPSettingBodyDesc documents the ap.ApIPSetting fields.
+const apIPSettingBodyDesc = "body mirrors the Omada request type ap.ApIPSetting. mode is \"DHCP\" or \"Static\" (required). " +
+	"For DHCP, dhcpIpSetting is optional: fallback true with fallbackIp, fallbackMask, fallbackGate gives an address when no DHCP server answers; " +
+	"useFixedAddr true with netId (LAN network ID) and dhcpIp reserves an address on the gateway. " +
+	"For Static, staticIpSetting needs configIp, configMask and configGate, with preferredDNS and alternateDNS. " +
+	"The address applies on the management VLAN (omada_ap_vlan_get), so a static address must be in that VLAN's subnet. Get first with omada_ap_ip_setting_get and change only the needed fields."
+
+// ApIPSettingGet returns the omada_ap_ip_setting_get tool: the AP's own IP
+// setting (GET .../aps/{apMac}/ip-setting).
+func (b *Base) ApIPSettingGet() mcpkit.Tool {
+	return mcpkit.Tool{
+		Name: "omada_ap_ip_setting_get",
+		Description: "Get the IP setting of an Omada AP (Omada operation GetIpSettingConfig): mode \"DHCP\" or \"Static\", dhcpIpSetting (fallback, reservation) and staticIpSetting (configIp, configMask, configGate, DNS). " +
+			"This is the AP's management address; it lives on the management VLAN from omada_ap_vlan_get.",
+		Group:    "ap",
+		Register: func(t *mcp.Tool) { t.InputSchema = apIDSchema() },
+		Handler: func(ctx context.Context, args *mcpkit.Args) (*mcp.CallToolResult, error) {
+			in, err := mcpkit.OnArgs[apIDIn](args)
+			if err != nil {
+				return nil, err
+			}
+			if err := validateApID(in); err != nil {
+				return nil, err
+			}
+			return apIDBody(b, in, func(omadacID string) (*http.Response, error) {
+				return b.Omc.CloudAPI().Ap().GetIpSettingConfig(ctx, omadacID, in.SiteID, in.ApMac)
+			})
+		},
+	}
+}
+
+// ApIPSettingModifyIn's body mirrors the Omada request type ap.ApIPSetting
+// (the generated ap.ModifyIpSettingConfigJSONRequestBody).
+type ApIPSettingModifyIn struct {
+	apIDIn
+	Body ap.ApIPSetting `json:"body"`
+}
+
+// ApIPSettingModify returns the omada_ap_ip_setting_modify tool: PATCH the
+// AP's own IP setting (DHCP or static).
+func (b *Base) ApIPSettingModify() mcpkit.Tool {
+	return mcpkit.Tool{
+		Name:        "omada_ap_ip_setting_modify",
+		Description: "Modify the IP setting of an Omada AP: DHCP or static (Omada operation ModifyIpSettingConfig, PATCH). " + apIPSettingBodyDesc + " " + mgmtVlanWarning,
+		Group:       "ap",
+		Mutating:    true,
+		Register: func(t *mcp.Tool) {
+			t.InputSchema = objectSchema(map[string]any{
+				"omadac_id": prop("string", "Omada controller ID; defaults to the configured OMADA_OMADAC_ID."),
+				"site_id":   prop("string", "The site ID the AP belongs to (required)."),
+				"ap_mac":    prop("string", "The AP MAC address, e.g. 20-36-26-D4-AE-A0 (required)."),
+				"body":      prop("object", "IP setting; mirrors the Omada request type ap.ApIPSetting. "+apIPSettingBodyDesc),
+			}, "site_id", "ap_mac", "body")
+		},
+		Handler: func(ctx context.Context, args *mcpkit.Args) (*mcp.CallToolResult, error) {
+			in, err := mcpkit.OnArgs[ApIPSettingModifyIn](args)
+			if err != nil {
+				return nil, err
+			}
+			if err := validateApID(&in.apIDIn); err != nil {
+				return nil, err
+			}
+			st := in.Body.StaticIpSetting
+			switch {
+			case in.Body.Mode != "DHCP" && in.Body.Mode != "Static":
+				return nil, fmt.Errorf("body.mode must be \"DHCP\" or \"Static\"")
+			case in.Body.Mode == "Static" && (st == nil || isEmpty(st.ConfigIp) || isEmpty(st.ConfigMask) || isEmpty(st.ConfigGate)):
+				return nil, fmt.Errorf("body.staticIpSetting.configIp, configMask and configGate are required when mode is Static")
+			}
+			return apIDBody(b, &in.apIDIn, func(omadacID string) (*http.Response, error) {
+				return b.Omc.CloudAPI().Ap().ModifyIpSettingConfig(ctx, omadacID, in.SiteID, in.ApMac, in.Body)
+			})
+		},
+	}
+}
+
+// isEmpty reports whether an optional string is unset or empty.
+func isEmpty(s *string) bool { return s == nil || *s == "" }
