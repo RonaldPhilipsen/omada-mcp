@@ -42,6 +42,7 @@ func Build(cfg config.Config, omc *omadaclient.Client) (*mcpkit.Server, error) {
 		b.GroupProfileList(), b.GroupProfileCreate(), b.GroupProfileModify(), b.GroupProfileDelete(),
 		b.SwitchPortsOverview(), b.LanProfilesList(), b.SwitchPortModify(), b.SwitchPortEnable(),
 		b.SwitchNetworksList(), b.SwitchNetworkModify(),
+		b.SwitchPortNetworksList(), b.SwitchNetworkEnable(),
 		b.ClientIpSettingModify(),
 		b.BonjourServiceList(), b.BonjourServiceCreate(), b.BonjourServiceModify(), b.BonjourServiceDelete(),
 		b.BonjourRuleList(), b.BonjourRuleCreate(), b.BonjourRuleModify(), b.BonjourRuleDelete(),
