@@ -248,7 +248,7 @@ const switchNetworkBodyDesc = "body mirrors the Omada request type switch.OswNet
 	"ip is the switch's own address on this VLAN: ip.mode 1=DHCP (optional fallback true with fallbackIp, fallbackMask, fallbackGate; useFixedAddr true with netId and dhcpIp for a DHCP reservation) " +
 	"or ip.mode 0=static (ip, netmask, gateway, preDns, secDns). " +
 	"The top-level mode is NOT the address mode: it is the DHCP service the switch runs on this VLAN (0=none, 1=DHCP server, 2=DHCP relay); keep 0 unless the switch should serve DHCP. " +
-	"status is ignored by this endpoint. Error -33529 means the network cannot be turned off because it is the management VLAN."
+	"status is ignored by this endpoint: use omada_switch_network_enable to turn the interface on or off. Error -33529 means the network cannot be turned off because it is the management VLAN."
 
 // SwitchNetworksList returns the omada_switch_networks_list tool: the VLAN
 // interfaces of one switch, with the management VLAN flag and IP setting
@@ -366,4 +366,113 @@ func validateSwitchNetworkModify(siteID, switchMac, networkID string, body *swit
 		return fmt.Errorf("body.ip.ip and body.ip.netmask are required when body.ip.mode is 0 (static)")
 	}
 	return nil
+}
+
+// SwitchPortNetworksList returns the omada_switch_port_networks_list tool:
+// the networks of one switch with the ports and LAGs that carry them
+// (GET .../switches/{switchMac}/networks-detail).
+func (b *Base) SwitchPortNetworksList() mcpkit.Tool {
+	return mcpkit.Tool{
+		Name: "omada_switch_port_networks_list",
+		Description: "List the networks used on the ports and LAGs of one switch with paging, with the ports and LAGs of each network (Omada operation GetGridPortAndLagNetworksDetail). " +
+			"Use it to read the custom tagged networks of a port: omada_switch_ports_overview shows networkTagsSetting 2 (custom) but not the networks in that list.",
+		Group: "switch",
+		Register: func(t *mcp.Tool) {
+			t.InputSchema = objectSchema(map[string]any{
+				"omadac_id":  prop("string", "Omada controller ID; defaults to the configured OMADA_OMADAC_ID."),
+				"site_id":    prop("string", "The site ID the switch belongs to (required)."),
+				"switch_mac": prop("string", "The switch MAC address, e.g. A8-29-48-EE-EB-1D (required)."),
+				"page":       prop("integer", "Page number, starting at 1 (default 1)."),
+				"page_size":  prop("integer", "Entries per page, 1-1000 (default 100)."),
+			}, "site_id", "switch_mac")
+		},
+		Handler: func(ctx context.Context, args *mcpkit.Args) (*mcp.CallToolResult, error) {
+			in, err := mcpkit.OnArgs[struct {
+				OmacIDArg
+				SiteID    string `json:"site_id"`
+				SwitchMac string `json:"switch_mac"`
+				Page      int    `json:"page,omitempty"`
+				PageSize  int    `json:"page_size,omitempty"`
+			}](args)
+			if err != nil {
+				return nil, err
+			}
+			switch {
+			case in.SiteID == "":
+				return nil, fmt.Errorf("site_id is required")
+			case in.SwitchMac == "":
+				return nil, fmt.Errorf("switch_mac is required")
+			}
+			page, pageSize := in.Page, in.PageSize
+			if page == 0 {
+				page = 1
+			}
+			if pageSize == 0 {
+				pageSize = 100
+			}
+			return securityCall(b, in.OmacIDArg, func(omadacID string) (*http.Response, error) {
+				return b.Omc.CloudAPI().Switch().GetGridPortAndLagNetworksDetail(ctx, omadacID, in.SiteID, in.SwitchMac, &switchpkg.GetGridPortAndLagNetworksDetailParams{
+					Page:     int32(page),
+					PageSize: int32(pageSize),
+				})
+			})
+		},
+	}
+}
+
+// SwitchNetworkEnable returns the omada_switch_network_enable tool: turn
+// one VLAN interface of a switch on or off. It uses the batch endpoint
+// (POST .../switches/{switchMac}/networks), because the single-network
+// endpoint ignores status.
+func (b *Base) SwitchNetworkEnable() mcpkit.Tool {
+	return mcpkit.Tool{
+		Name: "omada_switch_network_enable",
+		Description: "Turn one VLAN interface of a switch on (enable true) or off (enable false) (Omada operation BatchApplySwitchNetwork). omada_switch_network_modify cannot do this, because its endpoint ignores status. " +
+			"Turning an interface off removes the switch's own address on that VLAN. " +
+			"Read omada_switch_networks_list first: do not turn off the interface with mvlan true (the management VLAN), and make sure that no device uses the switch address on that VLAN as its gateway or DHCP server. " +
+			"Error -33529 means the network cannot be turned off because it is the management VLAN.",
+		Group:    "switch",
+		Mutating: true,
+		Register: func(t *mcp.Tool) {
+			t.InputSchema = objectSchema(map[string]any{
+				"omadac_id":  prop("string", "Omada controller ID; defaults to the configured OMADA_OMADAC_ID."),
+				"site_id":    prop("string", "The site ID the switch belongs to (required)."),
+				"switch_mac": prop("string", "The switch MAC address, e.g. A8-29-48-EE-EB-1D (required)."),
+				"network_id": prop("string", "The id of the VLAN interface from omada_switch_networks_list (required)."),
+				"vlan":       prop("integer", "The VLAN ID of that interface from omada_switch_networks_list, 1-4094 (required)."),
+				"enable":     prop("boolean", "true turns the VLAN interface on, false turns it off (required)."),
+			}, "site_id", "switch_mac", "network_id", "vlan", "enable")
+		},
+		Handler: func(ctx context.Context, args *mcpkit.Args) (*mcp.CallToolResult, error) {
+			in, err := mcpkit.OnArgs[struct {
+				OmacIDArg
+				SiteID    string `json:"site_id"`
+				SwitchMac string `json:"switch_mac"`
+				NetworkID string `json:"network_id"`
+				Vlan      int32  `json:"vlan"`
+				Enable    *bool  `json:"enable"`
+			}](args)
+			if err != nil {
+				return nil, err
+			}
+			switch {
+			case in.SiteID == "":
+				return nil, fmt.Errorf("site_id is required")
+			case in.SwitchMac == "":
+				return nil, fmt.Errorf("switch_mac is required")
+			case in.NetworkID == "":
+				return nil, fmt.Errorf("network_id is required")
+			case in.Vlan < 1 || in.Vlan > 4094:
+				return nil, fmt.Errorf("vlan must be the VLAN ID of the interface (1-4094)")
+			case in.Enable == nil:
+				return nil, fmt.Errorf("enable is required (true or false)")
+			}
+			body := switchpkg.BatchApplyOswNetworkOpenApi{
+				ApplyList: []switchpkg.OswNetworkBaseOpenApi{{Id: in.NetworkID, Vlan: in.Vlan, Status: in.Enable}},
+			}
+			return securityCall(b, in.OmacIDArg, func(omadacID string) (*http.Response, error) {
+				return b.Omc.CloudAPI().Switch().BatchApplySwitchNetwork(ctx, omadacID, in.SiteID, in.SwitchMac, body)
+			})
+		},
+	}
 }
