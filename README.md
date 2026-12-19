@@ -84,3 +84,12 @@ Regenerate the operation index with `make gen`. The generator downloads the Omad
 ## Releases
 
 GitHub Actions creates a release when new commits on main produce a new version. The workflow computes the version from the commit history with semVersie. It builds the image for linux/amd64 and linux/arm64. It pushes only the version tag to GHCR, without a latest tag. It creates a GitHub release with the release notes.
+
+### Verify an image
+
+Each release image is signed with cosign. It has a signed SLSA provenance attestation and a signed SBOM attestation. The signatures are in the public Sigstore log (Rekor). Use `cosign.pub` from this repository:
+
+```sh
+cosign verify --key cosign.pub ghcr.io/ronaldphilipsen/omada-mcp:<tag>
+cosign verify-attestation --key cosign.pub --type slsaprovenance1 ghcr.io/ronaldphilipsen/omada-mcp:<tag>
+```
