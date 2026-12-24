@@ -155,7 +155,7 @@ func TestApIPSettingRoundTrip(t *testing.T) {
 	b, fake := newBase(t)
 	mux := fake.Handler().(*http.ServeMux)
 	mux.Handle("GET /openapi/v1/{omadacId}/sites/{siteId}/aps/{apMac}/ip-setting", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		fakectrl.EnvelopeJSON(w, 0, map[string]any{"mode": "DHCP"})
+		fakectrl.EnvelopeJSON(w, 0, map[string]any{"mode": "dhcp"})
 	}))
 	mux.Handle("PATCH /openapi/v1/{omadacId}/sites/{siteId}/aps/{apMac}/ip-setting", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		fakectrl.EnvelopeJSON(w, 0, nil)
@@ -163,8 +163,8 @@ func TestApIPSettingRoundTrip(t *testing.T) {
 	path := "/openapi/v1/" + omadacConfigured + "/sites/site-1/aps/aa-bb-cc-dd-ee-01/ip-setting"
 
 	cs := newSession(t, mcpkit.Options{ReadOnly: false}, allMgmtTools(b)...)
-	if text := callMgmt(t, cs, "omada_ap_ip_setting_get", map[string]any{"site_id": "site-1", "ap_mac": "aa-bb-cc-dd-ee-01"}); !strings.Contains(text, "DHCP") {
-		t.Errorf("get content = %q, want mode DHCP", text)
+	if text := callMgmt(t, cs, "omada_ap_ip_setting_get", map[string]any{"site_id": "site-1", "ap_mac": "aa-bb-cc-dd-ee-01"}); !strings.Contains(text, "dhcp") {
+		t.Errorf("get content = %q, want mode dhcp", text)
 	}
 
 	before := len(fake.Requests())
@@ -188,8 +188,8 @@ func TestApIPSettingRoundTrip(t *testing.T) {
 	if err := json.Unmarshal(req.Body, &sent); err != nil {
 		t.Fatalf("request body %q is not JSON: %v", req.Body, err)
 	}
-	if sent.Mode != "Static" || sent.Static.ConfigIP != "172.16.99.10" {
-		t.Errorf("sent body = %s, want Static 172.16.99.10", req.Body)
+	if sent.Mode != "static" || sent.Static.ConfigIP != "172.16.99.10" {
+		t.Errorf("sent body = %s, want static 172.16.99.10", req.Body)
 	}
 }
 
@@ -267,6 +267,84 @@ func TestSSHSettingRoundTrip(t *testing.T) {
 	}
 }
 
+// TestApIPSettingModifySendsLowercaseMode pins the mode spelling: the
+// controller accepts only "dhcp" and "static" (API error -1001 otherwise),
+// so both spellings are valid input and the lowercase one is sent.
+func TestApIPSettingModifySendsLowercaseMode(t *testing.T) {
+	for _, tc := range []struct{ mode, want string }{
+		{"dhcp", "dhcp"},
+		{"DHCP", "dhcp"},
+		{"static", "static"},
+		{"Static", "static"},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			b, fake := newBase(t)
+			mux := fake.Handler().(*http.ServeMux)
+			mux.Handle("PATCH /openapi/v1/{omadacId}/sites/{siteId}/aps/{apMac}/ip-setting", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				fakectrl.EnvelopeJSON(w, 0, nil)
+			}))
+			body := map[string]any{"mode": tc.mode}
+			if tc.want == "static" {
+				body["staticIpSetting"] = map[string]any{
+					"configIp": "172.16.99.10", "configMask": "255.255.255.0", "configGate": "172.16.99.1",
+				}
+			}
+
+			cs := newSession(t, mcpkit.Options{ReadOnly: false}, allMgmtTools(b)...)
+			callMgmt(t, cs, "omada_ap_ip_setting_modify", map[string]any{"site_id": "site-1", "ap_mac": "aa-bb-cc-dd-ee-01", "body": body})
+			req := entryFor(t, fake.Requests(), "/openapi/v1/"+omadacConfigured+"/sites/site-1/aps/aa-bb-cc-dd-ee-01/ip-setting")
+			var sent struct {
+				Mode string `json:"mode"`
+			}
+			if err := json.Unmarshal(req.Body, &sent); err != nil {
+				t.Fatalf("request body %q is not JSON: %v", req.Body, err)
+			}
+			if sent.Mode != tc.want {
+				t.Errorf("sent mode = %q, want %q", sent.Mode, tc.want)
+			}
+		})
+	}
+}
+
+// TestSwitchNetworkModifyIpv6 pins the ipv6 field: an entry copied from
+// omada_switch_networks_list can hold "ipv6": {}, which the controller
+// refuses (API error -1001), so an empty object is dropped. A filled one
+// is sent.
+func TestSwitchNetworkModifyIpv6(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		ipv6 map[string]any
+		want string
+	}{
+		{"empty is dropped", map[string]any{}, ""},
+		{"filled is sent", map[string]any{"mode": "dynamic"}, `{"mode":"dynamic"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, fake := newBase(t)
+			mux := fake.Handler().(*http.ServeMux)
+			mux.Handle("POST /openapi/v1/{omadacId}/sites/{siteId}/switches/{switchMac}/networks/{networkId}", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				fakectrl.EnvelopeJSON(w, 0, map[string]any{"id": "net-mgmt"})
+			}))
+
+			cs := newSession(t, mcpkit.Options{ReadOnly: false}, allMgmtTools(b)...)
+			callMgmt(t, cs, "omada_switch_network_modify", map[string]any{
+				"site_id":    "site-1",
+				"switch_mac": "A8-29-48-EE-EB-1D",
+				"network_id": "net-mgmt",
+				"body":       map[string]any{"id": "net-mgmt", "vlan": 99, "mode": 0, "mvlan": true, "ip": map[string]any{"mode": 1}, "ipv6": tc.ipv6},
+			})
+			req := entryFor(t, fake.Requests(), "/openapi/v1/"+omadacConfigured+"/sites/site-1/switches/A8-29-48-EE-EB-1D/networks/net-mgmt")
+			var sent map[string]json.RawMessage
+			if err := json.Unmarshal(req.Body, &sent); err != nil {
+				t.Fatalf("request body %q is not JSON: %v", req.Body, err)
+			}
+			if got := string(sent["ipv6"]); got != tc.want {
+				t.Errorf("sent ipv6 = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // TestMgmtBodyValidation pins the checks that run before any HTTP: bodies
 // that would send zero values for always-sent fields, or that would leave
 // a device without a management address, are tool errors.
@@ -296,7 +374,8 @@ func TestMgmtBodyValidation(t *testing.T) {
 		{"omada_ap_vlan_modify", with(ap, map[string]any{}), "body.mvlanSetting is required"},
 		{"omada_ap_vlan_modify", with(ap, map[string]any{"mvlanSetting": map[string]any{"mode": 1}}), "lanNetworkId is required"},
 		{"omada_ap_vlan_modify", with(ap, map[string]any{"mvlanSetting": map[string]any{"mode": 2}}), "must be 0 (Default) or 1 (Custom)"},
-		{"omada_ap_ip_setting_modify", with(ap, map[string]any{"mode": "dhcp"}), "must be \"DHCP\" or \"Static\""},
+		{"omada_ap_ip_setting_modify", with(ap, map[string]any{"mode": "pppoe"}), "must be \"dhcp\" or \"static\""},
+		{"omada_ap_ip_setting_modify", with(ap, map[string]any{"mode": "static"}), "configMask and configGate are required"},
 		{"omada_ap_ip_setting_modify", with(ap, map[string]any{"mode": "Static", "staticIpSetting": map[string]any{"configIp": "172.16.99.10"}}), "configMask and configGate are required"},
 		{"omada_device_access_mgmt_modify", map[string]any{"body": map[string]any{"webControlHttps": false}}, "body.webControlHttp is required"},
 		{"omada_device_access_mgmt_modify", map[string]any{"body": map[string]any{"appDiscovery": true, "webControlHttp": true, "webControlHttps": false}}, "needs body.webControlHttps true"},
