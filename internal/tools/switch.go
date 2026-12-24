@@ -248,6 +248,7 @@ const switchNetworkBodyDesc = "body mirrors the Omada request type switch.OswNet
 	"ip is the switch's own address on this VLAN: ip.mode 1=DHCP (optional fallback true with fallbackIp, fallbackMask, fallbackGate; useFixedAddr true with netId and dhcpIp for a DHCP reservation) " +
 	"or ip.mode 0=static (ip, netmask, gateway, preDns, secDns). " +
 	"The top-level mode is NOT the address mode: it is the DHCP service the switch runs on this VLAN (0=none, 1=DHCP server, 2=DHCP relay); keep 0 unless the switch should serve DHCP. " +
+	"ipv6.mode is \"dynamic\" or \"static\"; an empty ipv6 object, as omada_switch_networks_list can return it, is left out because the controller refuses it. " +
 	"status is ignored by this endpoint: use omada_switch_network_enable to turn the interface on or off. Error -33529 means the network cannot be turned off because it is the management VLAN."
 
 // SwitchNetworksList returns the omada_switch_networks_list tool: the VLAN
@@ -335,6 +336,11 @@ func (b *Base) SwitchNetworkModify() mcpkit.Tool {
 			}
 			if err := validateSwitchNetworkModify(in.SiteID, in.SwitchMac, in.NetworkID, &in.Body); err != nil {
 				return nil, err
+			}
+			// The list tool can return "ipv6": {}. The body type would send
+			// that as {"mode": ""}, which the controller refuses (-1001).
+			if in.Body.Ipv6 != nil && *in.Body.Ipv6 == (switchpkg.OswIpv6SettingOpenApiVO{}) {
+				in.Body.Ipv6 = nil
 			}
 			return securityCall(b, in.OmacIDArg, func(omadacID string) (*http.Response, error) {
 				return b.Omc.CloudAPI().Switch().ModifySwitchNetwork(ctx, omadacID, in.SiteID, in.SwitchMac, in.NetworkID, in.Body)

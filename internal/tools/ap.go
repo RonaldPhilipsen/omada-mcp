@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -384,10 +385,10 @@ func (b *Base) ApVlanModify() mcpkit.Tool {
 }
 
 // apIPSettingBodyDesc documents the ap.ApIPSetting fields.
-const apIPSettingBodyDesc = "body mirrors the Omada request type ap.ApIPSetting. mode is \"DHCP\" or \"Static\" (required). " +
-	"For DHCP, dhcpIpSetting is optional: fallback true with fallbackIp, fallbackMask, fallbackGate gives an address when no DHCP server answers; " +
+const apIPSettingBodyDesc = "body mirrors the Omada request type ap.ApIPSetting. mode is \"dhcp\" or \"static\" (required; case does not matter, the tool sends lowercase because the controller accepts only that). " +
+	"For dhcp, dhcpIpSetting is optional: fallback true with fallbackIp, fallbackMask, fallbackGate gives an address when no DHCP server answers; " +
 	"useFixedAddr true with netId (LAN network ID) and dhcpIp reserves an address on the gateway. " +
-	"For Static, staticIpSetting needs configIp, configMask and configGate, with preferredDNS and alternateDNS. " +
+	"For static, staticIpSetting needs configIp, configMask and configGate, with preferredDNS and alternateDNS. " +
 	"The address applies on the management VLAN (omada_ap_vlan_get), so a static address must be in that VLAN's subnet. Get first with omada_ap_ip_setting_get and change only the needed fields."
 
 // ApIPSettingGet returns the omada_ap_ip_setting_get tool: the AP's own IP
@@ -395,7 +396,7 @@ const apIPSettingBodyDesc = "body mirrors the Omada request type ap.ApIPSetting.
 func (b *Base) ApIPSettingGet() mcpkit.Tool {
 	return mcpkit.Tool{
 		Name: "omada_ap_ip_setting_get",
-		Description: "Get the IP setting of an Omada AP (Omada operation GetIpSettingConfig): mode \"DHCP\" or \"Static\", dhcpIpSetting (fallback, reservation) and staticIpSetting (configIp, configMask, configGate, DNS). " +
+		Description: "Get the IP setting of an Omada AP (Omada operation GetIpSettingConfig): mode \"dhcp\" or \"static\", dhcpIpSetting (fallback, reservation) and staticIpSetting (configIp, configMask, configGate, DNS). " +
 			"This is the AP's management address; it lives on the management VLAN from omada_ap_vlan_get.",
 		Group:    "ap",
 		Register: func(t *mcp.Tool) { t.InputSchema = apIDSchema() },
@@ -445,12 +446,15 @@ func (b *Base) ApIPSettingModify() mcpkit.Tool {
 			if err := validateApID(&in.apIDIn); err != nil {
 				return nil, err
 			}
+			// The generated type documents "Static; DHCP", but the controller
+			// accepts only lowercase (API error -1001).
+			in.Body.Mode = strings.ToLower(in.Body.Mode)
 			st := in.Body.StaticIpSetting
 			switch {
-			case in.Body.Mode != "DHCP" && in.Body.Mode != "Static":
-				return nil, fmt.Errorf("body.mode must be \"DHCP\" or \"Static\"")
-			case in.Body.Mode == "Static" && (st == nil || isEmpty(st.ConfigIp) || isEmpty(st.ConfigMask) || isEmpty(st.ConfigGate)):
-				return nil, fmt.Errorf("body.staticIpSetting.configIp, configMask and configGate are required when mode is Static")
+			case in.Body.Mode != "dhcp" && in.Body.Mode != "static":
+				return nil, fmt.Errorf("body.mode must be \"dhcp\" or \"static\"")
+			case in.Body.Mode == "static" && (st == nil || isEmpty(st.ConfigIp) || isEmpty(st.ConfigMask) || isEmpty(st.ConfigGate)):
+				return nil, fmt.Errorf("body.staticIpSetting.configIp, configMask and configGate are required when mode is static")
 			}
 			return apIDBody(b, &in.apIDIn, func(omadacID string) (*http.Response, error) {
 				return b.Omc.CloudAPI().Ap().ModifyIpSettingConfig(ctx, omadacID, in.SiteID, in.ApMac, in.Body)
