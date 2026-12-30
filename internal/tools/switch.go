@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 
@@ -87,6 +88,151 @@ func (b *Base) LanProfilesList() mcpkit.Tool {
 					Page:     int32(page),
 					PageSize: int32(pageSize),
 				})
+			})
+		},
+	}
+}
+
+// lanProfileBodyDesc documents the LanProfileConfigOpenApiVO fields.
+const lanProfileBodyDesc = "body mirrors the Omada request type lan.LanProfileConfigOpenApiVO. " +
+	"name (1 to 128 characters) and nativeNetworkId (the untagged network, a LAN network ID from omada_lan_networks_list) are required. " +
+	"tagNetworkIds: list of the tagged network IDs; untagNetworkIds: list of extra untagged network IDs; the native network must be in neither list. " +
+	"The controller also needs poe (0=off, 1=on, 2=do not modify), dot1x (0=force unauthorized, 1=force authorized, 2=auto), portIsolationEnable, lldpMedEnable, bandWidthCtrlType (0=off, 1=rate limit, 2=storm control), spanningTreeEnable and loopbackDetectEnable. " +
+	"Copy them from a similar profile in omada_lan_profiles_list. "
+
+// lanProfileBody checks that the body has every field that the controller
+// needs. Without this check, a missing field goes out as 0 or false, and for
+// dot1x 0 means that no device on the port gets access.
+func lanProfileBody(raw json.RawMessage) (lan.LanProfileConfigOpenApiVO, error) {
+	var body lan.LanProfileConfigOpenApiVO
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+		return body, fmt.Errorf("body is required and must be an object")
+	}
+	for _, name := range []string{
+		"name", "nativeNetworkId", "poe", "dot1x", "portIsolationEnable", "lldpMedEnable",
+		"bandWidthCtrlType", "spanningTreeEnable", "loopbackDetectEnable",
+	} {
+		if v, ok := fields[name]; !ok || string(v) == "null" || string(v) == `""` {
+			return body, fmt.Errorf("body.%s is required", name)
+		}
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		return body, fmt.Errorf("body: %w", err)
+	}
+	return body, nil
+}
+
+// LanProfileCreate returns the omada_lan_profile_create tool.
+func (b *Base) LanProfileCreate() mcpkit.Tool {
+	return mcpkit.Tool{
+		Name:        "omada_lan_profile_create",
+		Description: "Create a switch port profile (LAN profile). It changes no port; to use it, set its ID as profileId with omada_switch_port_modify. " + lanProfileBodyDesc,
+		Group:       "switch",
+		Mutating:    true,
+		Register: func(t *mcp.Tool) {
+			t.InputSchema = objectSchema(map[string]any{
+				"omadac_id": prop("string", "Omada controller ID; defaults to the configured OMADA_OMADAC_ID."),
+				"site_id":   prop("string", "The site ID to create the profile in (required)."),
+				"body":      prop("object", "Profile; mirrors the Omada request type lan.LanProfileConfigOpenApiVO."),
+			}, "site_id", "body")
+		},
+		Handler: func(ctx context.Context, args *mcpkit.Args) (*mcp.CallToolResult, error) {
+			in, err := mcpkit.OnArgs[struct {
+				OmacIDArg
+				SiteID string          `json:"site_id"`
+				Body   json.RawMessage `json:"body"`
+			}](args)
+			if err != nil {
+				return nil, err
+			}
+			if in.SiteID == "" {
+				return nil, fmt.Errorf("site_id is required")
+			}
+			body, err := lanProfileBody(in.Body)
+			if err != nil {
+				return nil, err
+			}
+			return securityCall(b, in.OmacIDArg, func(omadacID string) (*http.Response, error) {
+				return b.Omc.CloudAPI().Lan().CreateLanProfile(ctx, omadacID, in.SiteID, body)
+			})
+		},
+	}
+}
+
+// LanProfileModify returns the omada_lan_profile_modify tool.
+func (b *Base) LanProfileModify() mcpkit.Tool {
+	return mcpkit.Tool{
+		Name:        "omada_lan_profile_modify",
+		Description: "Modify a switch port profile (LAN profile); include the full profile, not just the changed fields. The change applies to every port that uses the profile, so a wrong network can cut off the devices on those ports. " + lanProfileBodyDesc,
+		Group:       "switch",
+		Mutating:    true,
+		Register: func(t *mcp.Tool) {
+			t.InputSchema = objectSchema(map[string]any{
+				"omadac_id":  prop("string", "Omada controller ID; defaults to the configured OMADA_OMADAC_ID."),
+				"site_id":    prop("string", "The site ID the profile belongs to (required)."),
+				"profile_id": prop("string", "The profile ID, from omada_lan_profiles_list (required)."),
+				"body":       prop("object", "Profile; mirrors the Omada request type lan.LanProfileConfigOpenApiVO."),
+			}, "site_id", "profile_id", "body")
+		},
+		Handler: func(ctx context.Context, args *mcpkit.Args) (*mcp.CallToolResult, error) {
+			in, err := mcpkit.OnArgs[struct {
+				OmacIDArg
+				SiteID    string          `json:"site_id"`
+				ProfileID string          `json:"profile_id"`
+				Body      json.RawMessage `json:"body"`
+			}](args)
+			if err != nil {
+				return nil, err
+			}
+			switch {
+			case in.SiteID == "":
+				return nil, fmt.Errorf("site_id is required")
+			case in.ProfileID == "":
+				return nil, fmt.Errorf("profile_id is required")
+			}
+			body, err := lanProfileBody(in.Body)
+			if err != nil {
+				return nil, err
+			}
+			return securityCall(b, in.OmacIDArg, func(omadacID string) (*http.Response, error) {
+				return b.Omc.CloudAPI().Lan().ModifyLanProfile(ctx, omadacID, in.SiteID, in.ProfileID, body)
+			})
+		},
+	}
+}
+
+// LanProfileDelete returns the omada_lan_profile_delete tool.
+func (b *Base) LanProfileDelete() mcpkit.Tool {
+	return mcpkit.Tool{
+		Name:        "omada_lan_profile_delete",
+		Description: "Delete a switch port profile (LAN profile). First make sure with omada_switch_ports_overview that no port uses it, because the API description does not say what happens to such a port.",
+		Group:       "switch",
+		Mutating:    true,
+		Register: func(t *mcp.Tool) {
+			t.InputSchema = objectSchema(map[string]any{
+				"omadac_id":  prop("string", "Omada controller ID; defaults to the configured OMADA_OMADAC_ID."),
+				"site_id":    prop("string", "The site ID the profile belongs to (required)."),
+				"profile_id": prop("string", "The profile ID, from omada_lan_profiles_list (required)."),
+			}, "site_id", "profile_id")
+		},
+		Handler: func(ctx context.Context, args *mcpkit.Args) (*mcp.CallToolResult, error) {
+			in, err := mcpkit.OnArgs[struct {
+				OmacIDArg
+				SiteID    string `json:"site_id"`
+				ProfileID string `json:"profile_id"`
+			}](args)
+			if err != nil {
+				return nil, err
+			}
+			switch {
+			case in.SiteID == "":
+				return nil, fmt.Errorf("site_id is required")
+			case in.ProfileID == "":
+				return nil, fmt.Errorf("profile_id is required")
+			}
+			return securityCall(b, in.OmacIDArg, func(omadacID string) (*http.Response, error) {
+				return b.Omc.CloudAPI().Lan().DeleteLanProfile(ctx, omadacID, in.SiteID, in.ProfileID)
 			})
 		},
 	}

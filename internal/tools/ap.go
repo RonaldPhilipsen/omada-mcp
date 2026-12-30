@@ -207,8 +207,8 @@ func (b *Base) ApPortsList() mcpkit.Tool {
 
 // apPortModifyDesc documents the ap.ModifyAPLANPort fields that matter for
 // putting a wired AP port on a network.
-const apPortModifyDesc = "body mirrors the Omada request type ap.ModifyAPLANPort; send only the fields to change. " +
-	"To set the network of the port (for example to put the port that feeds a TV on a given LAN): localVlanEnable true and localVlanNetworkId (a LAN network ID from omada_lan_networks_list), with localVlanId as the VLAN ID. " +
+const apPortModifyDesc = "body mirrors the Omada request type ap.ModifyAPLANPort; send the full port settings, not just the changed fields: copy lanPort, name, status, poeOutEnable, custom, localVlanEnable, localVlanNetworkId, taggedNetworkId and untaggedNetworkId from omada_ap_ports_list. " +
+	"To set the network of the port (for example to put the port that feeds a TV on a given LAN): localVlanEnable true and localVlanNetworkId (a LAN network ID from omada_lan_networks_list). Leave localVlanId out, because the controller can refuse the change with error -1001 when it is set. " +
 	"untaggedNetworkId and taggedNetworkId are lists of network IDs; untagged and tagged are string fields. The spec does not explain how these relate to the localVlan fields, so check the result with omada_ap_port_vlans_list or omada_ap_ports_list after the change. " +
 	"Other fields: name, status (true=enabled), poeOutEnable, bandwidthControlEnable, ingressRateLimit and egressRateLimit."
 
@@ -232,7 +232,7 @@ func (b *Base) ApPortModify() mcpkit.Tool {
 				"omadac_id": prop("string", "Omada controller ID; defaults to the configured OMADA_OMADAC_ID."),
 				"site_id":   prop("string", "The site ID the AP belongs to (required)."),
 				"ap_mac":    prop("string", "The AP MAC address, e.g. 20-36-26-D4-AE-A0 (required)."),
-				"port":      prop("string", "The LAN port number on the AP, e.g. \"1\", from omada_ap_ports_list (required)."),
+				"port":      prop("string", "The LAN port name on the AP, e.g. \"ETH3\": the lanPort value from omada_ap_ports_list (required). The controller accepts a number such as \"3\", but then changes nothing."),
 				"body":      prop("object", "Port settings; mirrors the Omada request type ap.ModifyAPLANPort. "+apPortModifyDesc),
 			}, "site_id", "ap_mac", "port", "body")
 		},
