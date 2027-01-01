@@ -1,6 +1,6 @@
 # omada-mcp
 
-omada-mcp is an MCP server that exposes the TP-Link Omada OpenAPI. An AI client uses the server to inspect and manage an Omada controller. The server is a Go program that uses the official MCP Go SDK. It wraps the client in the [github.com/RonaldPhilipsen/omada](https://github.com/RonaldPhilipsen/omada) module. The project ships a container image to [GHCR](https://ghcr.io/ronaldphilipsen/omada-mcp) for use with [ToolHive](https://github.com/stacklok/toolhive) and other MCP clients.
+omada-mcp is an MCP server that exposes the TP-Link Omada OpenAPI. An AI client uses the server to inspect and manage an Omada controller. The server is a Go program that uses the official MCP Go SDK. It wraps the client in the [github.com/RonaldPhilipsen/omada](https://github.com/RonaldPhilipsen/omada) module. The project ships a container image to [GHCR](https://ghcr.io/ronaldphilipsen/omada-mcp) for use with [ToolHive](https://github.com/stacklok/toolhive) and other MCP clients. A copy is also on `atcr.io/rphilipsen.nl/omada-mcp`; a pull from there needs an AT Protocol login.
 
 ## Authentication
 
